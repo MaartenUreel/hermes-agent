@@ -10,6 +10,10 @@ import subprocess
 import sys
 from typing import List, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
+from agent.safe_worker_policy import worker_config_snapshot
+from hermes_cli.config_backend import read_config_doc_as_written, user_config_ignored
+from hermes_cli.home_layout import HomeLayout
+from tools.mcp.config_text import WRITTEN_FIELDS, as_written, config_text
 from tools.mcp.models import _env_ref_name, _prepend_path
 import json
 import logging
@@ -946,29 +950,16 @@ class _RenderedStr(str):
         return rendered
 
 
-def _config_text(value: Any) -> Any:
-    """A YAML scalar as the text the user wrote. YAML types an unquoted ``2022-06-28`` as a date,
-    ``8080`` as an int and ``true`` as a bool, but header values and argv are text to httpx and
-    to the SDK. Strings (rendered ``${VAR}`` values included), bytes and None pass through."""
-    if value is None or isinstance(value, (str, bytes)):
-        return value
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    return str(value)
-
-
 def _configured_headers(config: dict) -> dict:
-    """``config['headers']`` as text (see :func:`_config_text`). An empty value (None) sends no header."""
+    """``config['headers']`` as text (see :func:`config_text`). An empty value (None) sends no header."""
     return {key: text for key, value in (config.get("headers") or {}).items()
-            if (text := _config_text(value)) is not None}
+            if (text := config_text(value)) is not None}
 
 
 def _configured_args(config: dict) -> Any:
-    """``config['args']`` with each entry as text (see :func:`_config_text`); a non-list is returned unchanged."""
+    """``config['args']`` with each entry as text (see :func:`config_text`); a non-list is returned unchanged."""
     args = config.get("args", [])
-    return [_config_text(arg) for arg in args] if isinstance(args, list) else args
+    return [config_text(arg) for arg in args] if isinstance(args, list) else args
 
 
 def _build_safe_env(user_env: Optional[dict]) -> dict:
@@ -1001,7 +992,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
         # (PATH, HOME, TERM, ...) at spawn anyway, so popping here would not unset it.
         for key, value in user_env.items():
             if not getattr(value, "unset_ref", False):
-                env[str(key)] = "" if value is None else _config_text(value)
+                env[str(key)] = "" if value is None else config_text(value)
     from agent.delegation_context import delegated_child_subprocess_env
     return delegated_child_subprocess_env(env)
 
@@ -1525,6 +1516,42 @@ def _warn_deprecated_timing_knobs(name: str, cfg: dict) -> None:
             )
 
 
+def _user_config_as_written() -> Optional[tuple[Any, Any]]:
+    """The active profile's ``config.yaml`` read with and without YAML typing, or None when there
+    is no local file to read the spelling from (remote backend, ``--ignore-user-config``, a worker
+    bound to a config snapshot) or it does not parse; callers then keep the loaded values."""
+    if worker_config_snapshot() is not None or user_config_ignored():
+        return None
+    try:
+        return read_config_doc_as_written(HomeLayout.for_home(get_hermes_home()).config_file)
+    except Exception:  # an unreadable or unparsable file must never fail the MCP config load itself
+        return None
+
+
+def _mcp_servers_of(doc: Any) -> dict:
+    servers = doc.get("mcp_servers") if isinstance(doc, dict) else None
+    return servers if isinstance(servers, dict) else {}
+
+
+def _with_written_spelling(servers: dict) -> dict:
+    """*servers* with each entry's ``args``, ``env`` and ``headers`` spelled as the user file writes
+    them (``off`` stays ``"off"``, ``010`` stays ``"010"``; see :mod:`tools.mcp.config_text`), so
+    every consumer (spawn, preflight, session headers, malware prefetch, fingerprints) sees the same
+    text. A value the file does not hold (a managed override, no local file) is left as loaded."""
+    docs = _user_config_as_written()
+    if docs is None:
+        return servers
+    typed_servers, written_servers = (_mcp_servers_of(doc) for doc in docs)
+    out: dict = {}
+    for name, cfg in servers.items():
+        typed, written = typed_servers.get(name), written_servers.get(name)
+        if isinstance(cfg, dict) and isinstance(typed, dict) and isinstance(written, dict):
+            cfg = {**cfg, **{field: as_written(cfg[field], typed.get(field), written.get(field))
+                             for field in WRITTEN_FIELDS if field in cfg}}
+        out[name] = cfg
+    return out
+
+
 def _load_mcp_config() -> dict[str, dict]:
     """``mcp_servers`` from config.yaml as ``{name: config}`` (empty on error / safe mode), ``${VAR}`` interpolated."""
     from agent.safe_worker_policy import safe_worker_enabled
@@ -1547,7 +1574,7 @@ def _load_mcp_config() -> dict[str, dict]:
         except Exception:
             pass
         safe_servers: dict[str, dict] = {}
-        servers = servers if isinstance(servers, dict) else {}
+        servers = _with_written_spelling(servers) if isinstance(servers, dict) else {}
         kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg) for name, cfg in servers.items()})
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):

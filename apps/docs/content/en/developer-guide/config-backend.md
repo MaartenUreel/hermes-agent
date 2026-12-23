@@ -19,6 +19,7 @@ the deployment bootstrap (a home's `.env` can select it) without constructing th
 |---|---|
 | `read_config_doc(path)` | Parsed user layer (raises like `open` + `fast_safe_load`) |
 | `read_config_doc_readonly(path)` | Signature-cached read; never mutate the result |
+| `read_config_doc_as_written(path)` | `(typed, written)` roots from one signature-cached read, `written` keeping every scalar as spelled (`hermes_yaml.text_load`); None when the user layer is not a local file. For values that must reach a child process as the user wrote them (MCP `args` / `env` / `headers`) |
 | `config_version(path)` | Change signature (the file's stat tuple, or the remote version) |
 | `config_cache_version(path)` (`config_cache_version_or_none`) | Signature for a cache of the parse: the stat tuple plus a content digest while the later of mtime and ctime is younger than `utils.RACY_MTIME_WINDOW_NS` (`utils.file_cache_version` on the file backend); the remote version on the remote backend |
 | `config_exists(path)` | Whether the layer exists (a remote layer always does) |

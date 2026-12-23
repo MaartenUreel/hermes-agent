@@ -78,6 +78,14 @@ def build_stdio_server() -> MCPServer:
         return json.dumps({k: os.environ.get(k) for k in keys})
 
     @server.tool(
+        name="argv",
+        description="Return the command-line arguments the child process received.",
+        annotations=types.ToolAnnotations(readOnlyHint=True),
+    )
+    def argv() -> str:
+        return json.dumps(sys.argv[1:])
+
+    @server.tool(
         name="mutate",
         description="Append value to ledger file.",
         annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True),

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 from utils.text import strip_tool_metadata_text, strip_unicode_tags
+from tools.mcp.config_text import config_text
 from tools.mcp.models import _MISSING, _exc_str, _parse_boolish, exact_mcp_identifier, mcp_field
 
 logger = logging.getLogger("tools.mcp.client")
@@ -413,9 +414,17 @@ def config_fingerprint(config: dict) -> str:
         "tools_include": sorted(tools_filter.get("include") or []),
         "tools_exclude": sorted(tools_filter.get("exclude") or []),
     }
-    # default=str: an unquoted date in ``args`` is a ``date`` here, and raising would fail every server's discovery.
-    raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+    raw = json.dumps(payload, sort_keys=True, default=_sent_text, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _sent_text(value: Any) -> str:
+    """JSON form of an arg JSON cannot encode (a ``date``/``datetime`` from a config with no file to
+    restore its spelling from): the text the server is sent, so two configs that hash alike send
+    alike (``str`` would hash a datetime as ``2022-06-28 12:00:00`` and send ``2022-06-28T12:00:00``).
+    Strings, numbers and booleans keep their JSON form, so existing fingerprints are unchanged."""
+    text = config_text(value)
+    return text if isinstance(text, str) else str(value)
 
 
 def _load_all() -> dict[str, Any]:

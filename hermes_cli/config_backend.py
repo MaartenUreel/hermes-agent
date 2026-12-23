@@ -543,6 +543,31 @@ def read_config_doc_readonly(config_path: PathLike) -> Any:
     return backend.read_user_doc_readonly(home)
 
 
+# str(path) -> (*config_cache_version, (typed, written)); see read_config_doc_as_written.
+_AS_WRITTEN_CACHE: dict[str, tuple[Any, ...]] = {}
+
+
+def read_config_doc_as_written(config_path: PathLike) -> Optional[tuple[Any, Any]]:
+    """``(typed, written)`` roots of a config file parsed from one read: ``typed`` as
+    :func:`read_config_doc` reads it, ``written`` with every scalar kept as the text it was written
+    as (``hermes_yaml.text_load``), for a reader that must pass a value on spelled as the user wrote
+    it. None when the user layer is not a local file: another backend serves parsed values only.
+    Signature-cached; never mutate the result. Raises like :func:`read_config_doc`."""
+    backend, home = _route(config_path)
+    if not isinstance(backend, FileBackend):
+        return None
+    path = backend.config_path(home)
+    cache_key = config_cache_version(path)
+    if (hit := versioned_cache_entry(_AS_WRITTEN_CACHE, str(path), cache_key)) is not None:
+        return hit[0]
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read()
+    import hermes_yaml  # here, like FileBackend's utils imports: the PM runtime imports this module without ruamel
+    docs = (hermes_yaml.safe_load(text), hermes_yaml.text_load(text))
+    _AS_WRITTEN_CACHE[str(path)] = (*cache_key, docs)
+    return docs
+
+
 def config_version(config_path: PathLike) -> tuple[Any, ...]:
     """Cache signature of a config file; raises ``FileNotFoundError`` / ``OSError`` like ``stat``."""
     backend, home = _route(config_path)
